@@ -79,13 +79,13 @@ def main():
             if selected in ("all", "monitor"):
                 simulate("soc", "soc-monitor", "LAB6 SOC MONITOR PASS",
                          ("IMAGES=../images",))
-            if selected == "monitor-ver2":
+            if selected in ("all", "monitor-ver2"):
                 simulate("soc", "soc-monitor-ver2", "LAB6 SOC MONITOR VER2 PASS",
                          ("IMAGES=../images", "VER2"))
             if selected in ("all", "monitor-ver3"):
                 simulate("soc", "soc-monitor-ver3", "LAB6 SOC MONITOR VER3 PAGING PASS",
                          ("IMAGES=../images", "PAGING"))
-            if selected == "irq":
+            if selected in ("all", "irq"):
                 simulate("soc", "soc-irq", "LAB6 SOC UART IRQ PASS",
                          ("IMAGES=../images", "UART_IRQ"))
     except subprocess.CalledProcessError as error:
