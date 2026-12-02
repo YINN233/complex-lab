@@ -30,7 +30,11 @@ module wb_master (
     ST_DONE
   } state_t;
 
-  state_t state = ST_IDLE;
+  // No declaration initializer here: verilator's PROCASSINIT warning (fatal by
+  // default) rejects a variable that is given a value both at its declaration
+  // and inside a procedural block. The reset branch of the state machine below
+  // sets ST_IDLE, which is all the FPGA and the simulator need.
+  state_t state;
 
   logic [31:0] addr_reg;
   logic [31:0] wdata_reg;
