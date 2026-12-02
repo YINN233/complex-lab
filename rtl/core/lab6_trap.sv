@@ -91,9 +91,17 @@ module lab6_trap (
     endcase
   end
 
+  // SFENCE.VMA has no TLB to flush here, so in M mode it retires as a no-op.
+  // Privileged spec 3.3.2 still makes it an M-mode instruction: in U mode it is
+  // illegal, exactly like a satp access (mcause = 2).
+  logic sfence_vma;
+  assign sfence_vma = (inst_i[6:0] == 7'h73) && (inst_i[14:12] == 3'h0) &&
+                      (inst_i[31:25] == 7'b0001_001) && (inst_i[11:7] == 5'b0);
+
   assign illegal_csr = csr_access_o && (!machine_mode || !csr_present);
   assign illegal_inst = illegal_inst_i || illegal_csr ||
-                        (system_op_i == SYS_MRET && !machine_mode);
+                        (system_op_i == SYS_MRET && !machine_mode) ||
+                        (sfence_vma && !machine_mode);
   assign interrupt_enabled = !machine_mode || mie_global;
   assign external_pending = uart_irq_i && meie && interrupt_enabled;
   assign timer_pending = timer_irq_i && mtie && interrupt_enabled;

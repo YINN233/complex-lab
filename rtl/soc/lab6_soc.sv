@@ -94,17 +94,15 @@ module lab6_soc (
   function automatic logic phys_mapped(input logic [31:0] adr);
     phys_mapped = ((adr & 32'hffc0_0000) == 32'h8000_0000) ||  // BaseRAM
                   ((adr & 32'hffc0_0000) == 32'h8040_0000) ||  // ExtRAM
-                  ((adr & 32'hffff_0000) == 32'h1000_0000) ||  // UART
+                  ((adr & 32'hffff_fff8) == 32'h1000_0000) ||  // UART
                   ((adr & 32'hffff_fff8) == 32'h0200_bff8) ||  // mtime
                   ((adr & 32'hffff_fff8) == 32'h0200_4000);    // mtimecmp
   endfunction
 
   // The peripherals live in the physical address space.
-  // Qualified by cyc only: including stb here would close a combinational loop
-  // through the master's ack, because this error *is* the acknowledgement.
-  // Qualified by cyc only, and computed here instead of taken from wb_mux_3:
-  //   * including stb would close a combinational loop through the master's ack,
-  //     because this error *is* the acknowledgement;
+  // The error is computed here instead of taken from wb_mux_3:
+  //   * it is qualified by cyc only; including stb would close a combinational
+  //     loop through the master's ack, because this error *is* the ack;
   //   * wb_mux_3's own wbm_err_o means "no slave of that mux is selected", which
   //     is also true for every timer access - the timer sits outside the mux.
   // phys_mapped is the authoritative list of the windows this SoC answers.

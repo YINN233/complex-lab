@@ -85,15 +85,20 @@ module lab6_mmu (
   assign walk_mode = active || (state != ST_IDLE);
 
   // ------------------------------------------------------------- PTE decoding
-  // Privileged spec 4.3.2. An entry with R=0 and X=0 points at the next level,
-  // and such a pointer must have W, D, A and U clear.
+  // Privileged spec 4.3.2. An entry with R=0 and X=0 points at the next level;
+  // W is reserved in that case. D, A and U say nothing about a pointer: they are
+  // only meaningful in a leaf, so they must not be looked at here. A supervisor
+  // whose root entries carry U = 1 (or D/A) is still perfectly valid, and
+  // rejecting it would fault on every single access.
   function automatic logic pte_leaf(input logic [31:0] pte);
-    pte_leaf = pte[0] && (pte[1] || pte[3]);
+    // A leaf must have R or X set. Privileged spec 4.3.2 additionally makes the
+    // encoding R=0 with W=1 reserved, so such an entry is neither a valid leaf
+    // nor a valid pointer and faults at either level.
+    pte_leaf = pte[0] && (pte[1] || pte[3]) && !(pte[2] && !pte[1]);
   endfunction
 
   function automatic logic pte_pointer_ok(input logic [31:0] pte);
-    pte_pointer_ok = pte[0] && !pte[1] && !pte[2] && !pte[3] &&
-                     !pte[4] && !pte[6] && !pte[7];
+    pte_pointer_ok = pte[0] && !pte[1] && !pte[2] && !pte[3];
   endfunction
 
   // Translation only runs in U mode, so every reachable leaf must have U set.

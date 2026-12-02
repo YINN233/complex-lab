@@ -258,10 +258,23 @@ module tb_lab6_soc;
 
     if (illegal_count != 0) $fatal(1, "a page fault must not be reported as an illegal instruction");
     $display("LAB6 MONITOR VER3 PAGE FAULT PASS");
+
+    // The last two programs of the base test, now reached through the page table:
+    // UTEST_PUTC returns after two ECALLs, UTEST_SPIN only stops when the timer
+    // interrupt preempts translated U-mode code.
+    monitor_go(monitor_entries[5]);
+    expect_text("OK");
+    expect_byte(8'h07);
+    expect_register(10, 32'h4b);
+    monitor_go(monitor_entries[6]);
+    expect_byte(8'h81);
+    $display("LAB6 MONITOR VER3 USER TIMEOUT PASS");
   endtask
 
   initial begin : timeout
-    if ($test$plusargs("VER2") || $test$plusargs("PAGING")) #1200ms;
+    // PAGING ends with UTEST_SPIN, which the timer stops after a whole second.
+    if ($test$plusargs("PAGING")) #3000ms;
+    else if ($test$plusargs("VER2")) #1200ms;
     else #150ms;
     $fatal(1, "SoC timed out at PC %h", dut.cpu_pc);
   end
