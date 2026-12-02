@@ -7,6 +7,7 @@ rtl/core/lab6_core.sv
 reference/lab5/rtl/core/wb_master.sv
 rtl/soc/lab6_wb_arbiter.sv
 rtl/soc/lab6_timer.sv
+rtl/priv/lab6_mmu.sv
 reference/lab5/rtl/common/wb_mux_3.v
 reference/lab5/rtl/common/sram_controller.sv
 reference/lab5/rtl/common/async.v

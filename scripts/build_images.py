@@ -75,6 +75,13 @@ def build_monitor(tool, source, version, csr_arch):
         architecture = csr_arch
         defines.append("-DENABLE_INT")
         tests.extend(("PUTC", "SPIN"))
+    if version == 3:
+        # Ver.3 is Ver.2 plus Sv32 paging. The page tables are emitted into the
+        # monitor image by init.S, so the hardware only has to walk them.
+        name = "monitor-ver3"
+        architecture = csr_arch
+        defines.extend(("-DENABLE_INT", "-DENABLE_PAGING"))
+        tests.extend(("PUTC", "SPIN"))
 
     objects = []
     for asm in sources:
@@ -105,8 +112,11 @@ def main():
                         help="Folder containing riscv64-unknown-elf-gcc and binutils")
     parser.add_argument("--monitor", type=Path,
                         help="External supervisor-rv/kernel source directory")
-    parser.add_argument("--monitor-version", type=int, choices=(1, 2), default=1,
-                        help="Build Ver.1 (default) or interrupt-enabled Ver.2")
+    parser.add_argument("--monitor-version", type=int, choices=(1, 2, 3), nargs="+",
+                        default=(1, 2, 3),
+                        help="Build Ver.1, interrupt-enabled Ver.2 and/or paging "
+                             "Ver.3 monitors (default: all three, which is what "
+                             "run_sim.py --test all needs)")
     args = parser.parse_args()
 
     def tool(name):
@@ -124,12 +134,21 @@ def main():
     build_program(tool, "lab1", 0x80100000, ("LAB1_FIB10", "LAB1_FIB60", "LAB1_ASCII"))
     build_program(tool, "grp56", 0x80100000)
     build_program(tool, "ver2_traps", 0x80100000, ("VER2_EBREAK", "VER2_ILLEGAL", "VER2_ILLEGAL_PC"))
+    # Ver.3 runs under Sv32, so its programs are linked at virtual address 0
+    # while the monitor still loads them at the physical address 0x80100000.
+    build_program(tool, "pageuser", 0x00000000)
+    build_program(tool, "pagefault", 0x00000000,
+                  ("PAGE_STORE", "PAGE_STORE_AT", "PAGE_LOAD", "PAGE_LOAD_AT", "PAGE_FETCH"))
+    build_program(tool, "accessfault", 0x80100000,
+                  ("ACCESS_STORE", "ACCESS_STORE_AT", "ACCESS_LOAD",
+                   "ACCESS_LOAD_AT", "ACCESS_FETCH", "ACCESS_FETCH_AT"))
     build_program(tool, "uart_irq", 0x80000000, architecture=csr_arch)
     sum_binary = BUILD / "sum.bin"
     shutil.copyfile(ROOT / "reference" / "lab5" / "program" / "sum.bin", sum_binary)
     write_words(sum_binary)
     if args.monitor:
-        build_monitor(tool, args.monitor.resolve(), args.monitor_version, csr_arch)
+        for version in args.monitor_version:
+            build_monitor(tool, args.monitor.resolve(), version, csr_arch)
     print(f"Built simulation images in {BUILD}")
 
 

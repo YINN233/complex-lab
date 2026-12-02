@@ -14,7 +14,8 @@ IMAGES = ROOT / "build" / "images"
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vivado-bin", type=Path, help="Vivado's bin directory")
-    parser.add_argument("--test", choices=("all", "core", "bus", "sum", "monitor", "monitor-ver2", "irq"),
+    parser.add_argument("--test", choices=("all", "core", "bus", "mmu", "sum", "monitor",
+                                           "monitor-ver2", "monitor-ver3", "irq"),
                         default="all")
     args = parser.parse_args()
 
@@ -52,7 +53,7 @@ def main():
         BUILD.mkdir(parents=True, exist_ok=True)
         manifest = (ROOT / "scripts" / "rtl.f").read_text().splitlines()
         rtl = [ROOT / source for source in manifest]
-        tests = [ROOT / "sim" / f"tb_lab6_{name}.sv" for name in ("core", "bus", "soc")]
+        tests = [ROOT / "sim" / f"tb_lab6_{name}.sv" for name in ("core", "bus", "soc", "mmu")]
         memory_model = ROOT / "reference" / "lab5" / "sim" / "sram_model_lab5.sv"
         run("xvlog", "--sv", *rtl, memory_model, *tests)
 
@@ -67,7 +68,10 @@ def main():
         if selected in ("all", "bus"):
             run("xelab", "tb_lab6_bus", "-s", "bus")
             simulate("bus", "bus-run", "LAB6 BUS PASS")
-        if selected in ("all", "sum", "monitor", "monitor-ver2", "irq"):
+        if selected in ("all", "mmu"):
+            run("xelab", "tb_lab6_mmu", "-s", "mmu")
+            simulate("mmu", "mmu-run", "LAB6 MMU PASS")
+        if selected in ("all", "sum", "monitor", "monitor-ver2", "monitor-ver3", "irq"):
             run("xelab", "tb_lab6_soc", "-s", "soc", "-debug", "typical")
             if selected in ("all", "sum"):
                 simulate("soc", "soc-sum", "LAB6 SOC SUM PASS",
@@ -78,6 +82,9 @@ def main():
             if selected == "monitor-ver2":
                 simulate("soc", "soc-monitor-ver2", "LAB6 SOC MONITOR VER2 PASS",
                          ("IMAGES=../images", "VER2"))
+            if selected in ("all", "monitor-ver3"):
+                simulate("soc", "soc-monitor-ver3", "LAB6 SOC MONITOR VER3 PAGING PASS",
+                         ("IMAGES=../images", "PAGING"))
             if selected == "irq":
                 simulate("soc", "soc-irq", "LAB6 SOC UART IRQ PASS",
                          ("IMAGES=../images", "UART_IRQ"))

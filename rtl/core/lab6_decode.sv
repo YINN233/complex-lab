@@ -107,7 +107,13 @@ module lab6_decode (
             32'h0000_0073: control_o.system_op = SYS_ECALL;
             32'h0010_0073: control_o.system_op = SYS_EBREAK;
             32'h3020_0073: control_o.system_op = SYS_MRET;
-            default: control_o.illegal = 1;
+            default: begin
+              // SFENCE.VMA (Privileged 4.2.1): funct7 = 0001001, funct3 = 000,
+              // rd = 0, rs1/rs2 select the range. Ver.3 has no TLB, so the
+              // instruction is a no-op, but it must not be illegal.
+              if (!(inst_i[31:25] == 7'b0001_001 && inst_i[11:7] == 5'b0))
+                control_o.illegal = 1;
+            end
           endcase
         end else begin
           control_o.csr_immediate = funct3[2];
@@ -120,6 +126,10 @@ module lab6_decode (
             default: control_o.illegal = 1;
           endcase
         end
+      end
+      7'h0f: begin                        // MISC-MEM: FENCE and FENCE.I
+        // A core without caches or a store buffer retires every fence as a no-op.
+        if (funct3 != 3'h0 && funct3 != 3'h1) control_o.illegal = 1;
       end
       default: control_o.illegal = 1;
     endcase

@@ -16,24 +16,42 @@ module lab6_trap (
     input  logic [31:0]         data_addr_i,
     input  logic                timer_irq_i,
     input  logic                uart_irq_i,
+    // A refused fetch or memory access for the instruction in EX or in MEM.
+    input  logic                fetch_fault_i,
+    input  logic                fetch_fault_page_i,
+    input  logic                mem_fault_i,
+    input  logic [31:0]         mem_fault_pc_i,
+    input  logic [31:0]         mem_fault_addr_i,
+    input  logic                mem_fault_store_i,
+    input  logic                mem_fault_page_i,
     output logic [31:0]         csr_value_o,
     output logic                csr_access_o,
     output logic                trap_o,
     output logic                illegal_trap_o,
     output logic                mret_o,
-    output logic [31:0]         target_o
+    output logic [31:0]         target_o,
+    // Virtual memory control, exported to the MMU.
+    output logic                priv_mode_o,
+    output logic [31:0]         satp_o,
+    output logic                sv32_o
 );
   import lab6_pkg::*;
 
   localparam [11:0] MSTATUS = 12'h300, MIE = 12'h304, MTVEC = 12'h305,
                     MSCRATCH = 12'h340, MEPC = 12'h341, MCAUSE = 12'h342,
-                    MTVAL = 12'h343, MIP = 12'h344,
+                    MTVAL = 12'h343, MIP = 12'h344, SATP = 12'h180,
                     PMPCFG0 = 12'h3a0, PMPADDR0 = 12'h3b0;
 
   // A single bit distinguishes M and U. Only the implemented mstatus fields are writable.
   logic machine_mode, mpp_machine, mpie, mie_global;
   logic meie, mtie;
   logic [31:0] mtvec, mscratch, mepc, mcause, mtval;
+  // Sv32 state. RV32 satp.MODE is a single bit, so 1 means Sv32 and 0 means
+  // Bare; there is no other legal value and therefore no WARL legalisation.
+  logic sv32_mode;
+  logic [8:0] satp_asid;
+  logic [21:0] satp_ppn;
+  logic fetch_fault;
   logic [11:0] csr_addr;
   logic [31:0] csr_next, trap_value;
   logic csr_present, csr_write, illegal_csr, illegal_inst;
@@ -58,6 +76,7 @@ module lab6_trap (
       MCAUSE: csr_value_o = mcause;
       MTVAL: csr_value_o = mtval;
       MIP: csr_value_o = {20'b0, uart_irq_i, 3'b0, timer_irq_i, 7'b0};
+      SATP: csr_value_o = {sv32_mode, satp_asid, satp_ppn};
       // The course monitor probes these on boot. This core implements no PMP regions.
       PMPCFG0, PMPADDR0: ;
       default: csr_present = 0;
@@ -78,16 +97,32 @@ module lab6_trap (
   assign interrupt_enabled = !machine_mode || mie_global;
   assign external_pending = uart_irq_i && meie && interrupt_enabled;
   assign timer_pending = timer_irq_i && mtie && interrupt_enabled;
-  assign interrupt_taken = external_pending || timer_pending;
+  // An instruction fetched from a page that faulted keeps travelling down the
+  // pipeline and only raises cause 12 when it reaches EX, which keeps the trap
+  // precise with respect to the older instructions still in flight.
+  assign fetch_fault = execute_i && fetch_fault_i;
 
   always_comb begin
     trap_pending = 1;
+    interrupt_taken = 0;
     cause_code = '0;
     trap_value = '0;
-    if (external_pending) begin
+    if (mem_fault_i) begin
+      // The MEM access of the oldest in-flight instruction has already happened,
+      // so its fault outranks anything the EX instruction could raise. A failed
+      // page walk is a page fault, a refused physical access is an access fault.
+      if (mem_fault_page_i) cause_code = mem_fault_store_i ? 4'd15 : 4'd13;
+      else                  cause_code = mem_fault_store_i ? 4'd7 : 4'd5;
+      trap_value = mem_fault_addr_i;
+    end else if (fetch_fault) begin
+      cause_code = fetch_fault_page_i ? 4'd12 : 4'd1;
+      trap_value = pc_i;
+    end else if (external_pending) begin
       cause_code = 11;
+      interrupt_taken = 1;
     end else if (timer_pending) begin
       cause_code = 7;
+      interrupt_taken = 1;
     end else if (illegal_inst) begin
       cause_code = 2;
       trap_value = inst_i;
@@ -106,12 +141,19 @@ module lab6_trap (
     end
   end
 
-  assign trap_o = execute_i && trap_pending;
-  assign illegal_trap_o = trap_o && !interrupt_taken && illegal_inst;
+  // A MEM page fault cannot be undone or postponed, so it is taken even when EX
+  // is empty or an interrupt is pending; the interrupt is simply not consumed.
+  assign trap_o = (execute_i && trap_pending) || mem_fault_i;
+  assign illegal_trap_o = trap_o && !interrupt_taken && !mem_fault_i &&
+                          !fetch_fault && illegal_inst;
   assign mret_o = execute_i && !trap_o && system_op_i == SYS_MRET;
   assign target_o = mret_o ? mepc :
                     {mtvec[31:2], 2'b00} +
                     ((mtvec[0] && interrupt_taken) ? {26'b0, cause_code, 2'b00} : 32'b0);
+
+  assign priv_mode_o = machine_mode;
+  assign satp_o = {sv32_mode, satp_asid, satp_ppn};
+  assign sv32_o = sv32_mode;
 
   always_ff @(posedge clk_i) begin
     if (rst_i) begin
@@ -126,8 +168,11 @@ module lab6_trap (
       mepc <= '0;
       mcause <= '0;
       mtval <= '0;
+      sv32_mode <= 1'b0;
+      satp_asid <= '0;
+      satp_ppn <= '0;
     end else if (trap_o) begin
-      mepc <= pc_i;
+      mepc <= mem_fault_i ? mem_fault_pc_i : pc_i;
       mcause <= {interrupt_taken, 27'b0, cause_code};
       mtval <= trap_value;
       mpp_machine <= machine_mode;
@@ -155,6 +200,11 @@ module lab6_trap (
         MEPC: mepc <= {csr_next[31:2], 2'b00};
         MCAUSE: mcause <= csr_next;
         MTVAL: mtval <= csr_next;
+        SATP: begin
+          sv32_mode <= csr_next[31];
+          satp_asid <= csr_next[30:22];
+          satp_ppn <= csr_next[21:0];
+        end
         default: ; // MIP pending bits are driven by the interrupt sources.
       endcase
     end

@@ -10,6 +10,8 @@ module lab6_core #(
     output logic        imem_req_o,
     output logic [31:0] imem_addr_o,
     input  logic        imem_ack_i,
+    input  logic        imem_fault_i,
+    input  logic        imem_fault_page_i,
     input  logic [31:0] imem_rdata_i,
     output logic        dmem_req_o,
     output logic [31:0] dmem_addr_o,
@@ -17,8 +19,13 @@ module lab6_core #(
     output logic [3:0]  dmem_sel_o,
     output logic [31:0] dmem_wdata_o,
     input  logic        dmem_ack_i,
+    input  logic        dmem_fault_i,
+    input  logic        dmem_fault_page_i,
     input  logic [31:0] dmem_rdata_i,
     output logic        illegal_o,
+    output logic        priv_mode_o,
+    output logic        sv32_o,
+    output logic [31:0] satp_o,
     output logic [31:0] pc_o,
     output logic        retire_o,
     output logic [31:0] retire_pc_o,
@@ -27,12 +34,16 @@ module lab6_core #(
   import lab6_pkg::*;
 
   typedef struct packed {
-    logic valid;
+    logic        valid;
+    logic        fault;       // this fetch was refused by the bus or the MMU
+    logic        fault_page;  // ... and the refusal was a page fault
     logic [31:0] pc, inst;
   } fetch_stage_t;
 
   typedef struct packed {
-    logic valid;
+    logic        valid;
+    logic        fault;
+    logic        fault_page;
     logic [31:0] pc, inst, imm, rs1_value, rs2_value;
     logic [4:0] rs1, rs2, rd;
     decode_t control;
@@ -70,7 +81,9 @@ module lab6_core #(
   logic [7:0] load_byte;
   logic branch_taken, link_result;
   logic execute, trap, illegal_trap, mret, csr_access, misaligned_data;
+  logic mem_fault;
   logic [31:0] csr_operand, csr_value, trap_target;
+  decode_t idle_control;
 
   assign id_rs1 = if_id.inst[19:15];
   assign id_rs2 = if_id.inst[24:20];
@@ -120,9 +133,14 @@ module lab6_core #(
       .misaligned_target_i(branch_taken && branch_target[1:0] != 0), .branch_target_i(branch_target),
       .misaligned_load_i(misaligned_data && id_ex.control.load),
       .misaligned_store_i(misaligned_data && id_ex.control.store), .data_addr_i(alu_result),
+      .fetch_fault_i(id_ex.fault), .fetch_fault_page_i(id_ex.fault_page),
+      .mem_fault_i(mem_fault), .mem_fault_pc_i(ex_mem.pc),
+      .mem_fault_page_i(dmem_fault_page_i),
+      .mem_fault_addr_i(dmem_addr_o), .mem_fault_store_i(ex_mem.store),
       .timer_irq_i(timer_irq_i), .uart_irq_i(uart_irq_i),
       .csr_value_o(csr_value), .csr_access_o(csr_access),
-      .trap_o(trap), .illegal_trap_o(illegal_trap), .mret_o(mret), .target_o(trap_target)
+      .trap_o(trap), .illegal_trap_o(illegal_trap), .mret_o(mret), .target_o(trap_target),
+      .priv_mode_o(priv_mode_o), .satp_o(satp_o), .sv32_o(sv32_o)
   );
 
   assign redirect = trap || mret || (execute && branch_taken);
@@ -139,6 +157,9 @@ module lab6_core #(
   assign load_byte = dmem_rdata_i[{dmem_addr_o[1:0], 3'b000} +: 8];
   assign load_result = ex_mem.byte_access ? {{24{load_byte[7]}}, load_byte} : dmem_rdata_i;
   assign mem_can_advance = !dmem_req_o || dmem_ack_i;
+  // The MMU asserts its error line together with the acknowledge.
+  assign mem_fault = dmem_req_o && dmem_ack_i && dmem_fault_i;
+  assign idle_control = '0;
 
   assign load_use = if_id.valid && id_ex.valid && id_ex.control.load && id_ex.rd != 0 &&
                     ((id_control.use_rs1 && id_rs1 == id_ex.rd) ||
@@ -183,7 +204,7 @@ module lab6_core #(
         if (fetch_pending && !imem_ack_i) discard_fetch <= 1;
         fetch_pc <= redirect_pc;
       end else if (accept_fetch) begin
-        if_id <= {1'b1, imem_addr_o, imem_rdata_i};
+        if_id <= {1'b1, imem_fault_i, imem_fault_page_i, imem_addr_o, imem_rdata_i};
       end else if (id_advance) begin
         if_id.valid <= 0;
       end
@@ -199,7 +220,8 @@ module lab6_core #(
       // WB is consumed each cycle even when MEM holds a pending request.
       mem_wb.valid <= 0;
       if (mem_can_advance) begin
-        mem_wb.valid <= ex_mem.valid;
+        // A faulting MEM access must not write the register file.
+        mem_wb.valid <= ex_mem.valid && !mem_fault;
         mem_wb.pc <= ex_mem.pc;
         mem_wb.inst <= ex_mem.inst;
         mem_wb.rd <= ex_mem.rd;
@@ -219,10 +241,14 @@ module lab6_core #(
 
         id_ex.valid <= id_advance;
         if (id_advance) begin
+          // A faulted fetch carries no usable instruction: it travels through ID
+          // and EX with neutral control and only raises cause 12 in EX.
           id_ex.pc <= if_id.pc;
           id_ex.inst <= if_id.inst;
-          id_ex.imm <= id_imm;
-          id_ex.control <= id_control;
+          id_ex.fault <= if_id.fault;
+          id_ex.fault_page <= if_id.fault_page;
+          id_ex.imm <= if_id.fault ? 32'b0 : id_imm;
+          id_ex.control <= if_id.fault ? idle_control : id_control;
           id_ex.rs1 <= id_rs1;
           id_ex.rs2 <= id_rs2;
           id_ex.rd <= if_id.inst[11:7];

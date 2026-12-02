@@ -47,6 +47,18 @@ module lab6_soc (
   logic        timer_ack, peripheral_ack;
   logic [31:0] timer_rdata, peripheral_rdata;
 
+  // Virtual side of the MMU, driven by the arbiter, and its physical side,
+  // which reaches the timer and the address decoder.
+  logic        bus_page_fault, bus_fetch;
+  logic        if_fault, mem_fault, if_page_fault, mem_page_fault;
+  logic        mmu_ack, mmu_err;
+  logic [31:0] mmu_rdata;
+  logic        phy_cyc, phy_stb, phy_we, phy_ack, phy_err;
+  logic [31:0] phy_adr, phy_dat_o, phy_dat_i, phy_rdata;
+  logic [ 3:0] phy_sel;
+  logic        cpu_priv, cpu_sv32;
+  logic [31:0] cpu_satp;
+
   logic wbs0_cyc;
   logic wbs0_stb;
   logic wbs0_ack;
@@ -75,8 +87,33 @@ module lab6_soc (
   logic wbs2_we;
 
   assign leds = {cpu_illegal, cpu_pc[14:0]};
-  assign bus_ack = timer_ack || peripheral_ack;
-  assign bus_dat_i = timer_ack ? timer_rdata : peripheral_rdata;
+
+  // Every physical address window this SoC answers. A request outside them must
+  // be refused instead of waiting forever for an acknowledgement that will never
+  // arrive; the MMU turns that error into a precise access fault (cause 1/5/7).
+  function automatic logic phys_mapped(input logic [31:0] adr);
+    phys_mapped = ((adr & 32'hffc0_0000) == 32'h8000_0000) ||  // BaseRAM
+                  ((adr & 32'hffc0_0000) == 32'h8040_0000) ||  // ExtRAM
+                  ((adr & 32'hffff_0000) == 32'h1000_0000) ||  // UART
+                  ((adr & 32'hffff_fff8) == 32'h0200_bff8) ||  // mtime
+                  ((adr & 32'hffff_fff8) == 32'h0200_4000);    // mtimecmp
+  endfunction
+
+  // The peripherals live in the physical address space.
+  // Qualified by cyc only: including stb here would close a combinational loop
+  // through the master's ack, because this error *is* the acknowledgement.
+  // Qualified by cyc only, and computed here instead of taken from wb_mux_3:
+  //   * including stb would close a combinational loop through the master's ack,
+  //     because this error *is* the acknowledgement;
+  //   * wb_mux_3's own wbm_err_o means "no slave of that mux is selected", which
+  //     is also true for every timer access - the timer sits outside the mux.
+  // phys_mapped is the authoritative list of the windows this SoC answers.
+  assign phy_err = phy_cyc && !phys_mapped(phy_adr);
+  assign phy_ack = timer_ack || peripheral_ack;
+  assign phy_rdata = timer_ack ? timer_rdata : peripheral_rdata;
+  // The arbiter sees the MMU as its only slave.
+  assign bus_ack = mmu_ack;
+  assign bus_dat_i = mmu_rdata;
 
   lab6_core u_cpu (
       .clk_i(clk), .rst_i(rst),
@@ -85,7 +122,10 @@ module lab6_soc (
       .imem_ack_i(if_ready), .imem_rdata_i(if_rdata),
       .dmem_req_o(mem_req), .dmem_addr_o(mem_addr), .dmem_we_o(mem_we),
       .dmem_sel_o(mem_sel), .dmem_wdata_o(mem_wdata),
-      .dmem_ack_i(mem_ready), .dmem_rdata_i(mem_rdata),
+      .dmem_ack_i(mem_ready), .dmem_fault_i(mem_fault), .dmem_rdata_i(mem_rdata),
+      .imem_fault_i(if_fault), .imem_fault_page_i(if_page_fault),
+      .dmem_fault_page_i(mem_page_fault),
+      .priv_mode_o(cpu_priv), .sv32_o(cpu_sv32), .satp_o(cpu_satp),
       .pc_o(cpu_pc), .illegal_o(cpu_illegal),
       .retire_o(), .retire_pc_o(), .retire_inst_o()
   );
@@ -119,13 +159,31 @@ module lab6_soc (
       .mem_ack_o(mem_ack), .mem_rdata_o(mem_wb_rdata),
       .bus_cyc_o(bus_cyc), .bus_stb_o(bus_stb), .bus_we_o(bus_we),
       .bus_addr_o(bus_adr), .bus_wdata_o(bus_dat_o), .bus_sel_o(bus_sel),
-      .bus_ack_i(bus_ack), .bus_rdata_i(bus_dat_i)
+      .bus_ack_i(bus_ack), .bus_err_i(mmu_err), .bus_rdata_i(bus_dat_i),
+      .bus_page_fault_i(bus_page_fault),
+      .bus_fetch_o(bus_fetch), .if_err_o(if_fault), .mem_err_o(mem_fault),
+      .if_page_fault_o(if_page_fault), .mem_page_fault_o(mem_page_fault)
+  );
+
+  // Sv32 page table walker: it turns the arbiter's virtual address into a
+  // physical one, or answers with a page fault instead of performing the access.
+  lab6_mmu u_mmu (
+      .clk_i(clk), .rst_i(rst),
+      .sv32_i(cpu_sv32), .priv_i(cpu_priv), .satp_ppn_i(cpu_satp[21:0]),
+      .wb_cyc_i(bus_cyc), .wb_stb_i(bus_stb), .wb_we_i(bus_we),
+      .wb_adr_i(bus_adr), .wb_dat_i(bus_dat_o), .wb_sel_i(bus_sel),
+      .fetch_i(bus_fetch),
+      .wb_ack_o(mmu_ack), .wb_err_o(mmu_err), .wb_dat_o(mmu_rdata),
+      .phy_cyc_o(phy_cyc), .phy_stb_o(phy_stb), .phy_we_o(phy_we),
+      .phy_adr_o(phy_adr), .phy_dat_o(phy_dat_o), .phy_sel_o(phy_sel),
+      .phy_ack_i(phy_ack), .phy_err_i(phy_err), .phy_dat_i(phy_rdata),
+      .wb_page_fault_o(bus_page_fault)
   );
 
   lab6_timer u_timer (
       .clk_i(clk), .rst_i(rst),
-      .wb_cyc_i(bus_cyc), .wb_stb_i(bus_stb), .wb_we_i(bus_we),
-      .wb_addr_i(bus_adr), .wb_wdata_i(bus_dat_o), .wb_sel_i(bus_sel),
+      .wb_cyc_i(phy_cyc), .wb_stb_i(phy_stb), .wb_we_i(phy_we),
+      .wb_addr_i(phy_adr), .wb_wdata_i(phy_dat_o), .wb_sel_i(phy_sel),
       .wb_ack_o(timer_ack), .wb_rdata_o(timer_rdata),
       .timer_irq_o(timer_irq)
   );
@@ -134,16 +192,16 @@ module lab6_soc (
       .clk(clk),
       .rst(rst),
 
-      .wbm_adr_i(bus_adr),
-      .wbm_dat_i(bus_dat_o),
+      .wbm_adr_i(phy_adr),
+      .wbm_dat_i(phy_dat_o),
       .wbm_dat_o(peripheral_rdata),
-      .wbm_we_i (bus_we),
-      .wbm_sel_i(bus_sel),
-      .wbm_stb_i(bus_stb),
+      .wbm_we_i (phy_we),
+      .wbm_sel_i(phy_sel),
+      .wbm_stb_i(phy_stb),
       .wbm_ack_o(peripheral_ack),
       .wbm_err_o(),
       .wbm_rty_o(),
-      .wbm_cyc_i(bus_cyc),
+      .wbm_cyc_i(phy_cyc),
 
       .wbs0_addr    (32'h8000_0000),
       .wbs0_addr_msk(32'hFFC0_0000),

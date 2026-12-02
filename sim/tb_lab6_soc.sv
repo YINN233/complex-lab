@@ -18,6 +18,8 @@ module tb_lab6_soc;
   logic [31:0] monitor_entries [0:6];  // SIMPLE, performance tests, PUTC, SPIN.
   logic [31:0] lab1_entries [0:2];
   logic [31:0] trap_entries [0:2];  // EBREAK entry, illegal entry, illegal PC.
+  logic [31:0] paging_entries [0:4];  // Store entry/PC, load entry/PC, fetch entry.
+  logic [31:0] access_entries [0:5];  // Store entry/PC, load entry/PC, fetch entry/PC.
   bit expect_illegal = 0;
   int illegal_count = 0;
 
@@ -191,10 +193,75 @@ module tb_lab6_soc;
     expect_byte(8'h07);
     expect_register(30, 1);
     $display("LAB6 MONITOR VER2 PRECISE ILLEGAL TRAP AND REBOOT PASS");
+
+    // An address that no device answers must not hang the bus. The bus error is
+    // turned into a precise access fault, with mepc on the offending access and
+    // mtval on the bad address: cause 7 for a store, 5 for a load, 1 for a fetch.
+    monitor_upload("accessfault");
+    monitor_go(access_entries[0]);
+    expect_byte(8'h80);
+    expect_word(access_entries[1]);
+    expect_word(7);
+    expect_word(32'h4000_0000);
+    expect_text("MONITOR for RISC-V - initialized.");
+
+    monitor_go(access_entries[2]);
+    expect_byte(8'h80);
+    expect_word(access_entries[3]);
+    expect_word(5);
+    expect_word(32'h4000_0000);
+    expect_text("MONITOR for RISC-V - initialized.");
+
+    monitor_go(access_entries[4]);
+    expect_byte(8'h80);
+    expect_word(32'h4000_0000);
+    expect_word(1);
+    expect_word(32'h4000_0000);
+    expect_text("MONITOR for RISC-V - initialized.");
+    if (illegal_count != 1) $fatal(1, "an access fault must not look like an illegal instruction");
+    $display("LAB6 MONITOR VER2 ACCESS FAULT PASS");
+  endtask
+
+  task automatic check_monitor_ver3;
+    monitor_upload("pageuser");
+    monitor_go(32'h0000_0000);  // G 0x0: virtual 0 translates to physical 0x80100000.
+    expect_byte(8'h07);
+    monitor_dump(32'h8040_0000, 12);
+    expect_word(32'h5a5a_5a5a);
+    expect_word(32'h0000_0001);
+    expect_word(32'h0000_1234);
+    monitor_dump(32'h807e_fff0, 4);
+    expect_word(32'h0bad_f00d);
+    $display("LAB6 MONITOR VER3 USER PAGING PASS");
+
+    monitor_upload("pagefault");
+    monitor_go(paging_entries[0]);  // Store page fault.
+    expect_byte(8'h80);
+    expect_word(paging_entries[1]);
+    expect_word(15);
+    expect_word(32'h3000_0000);
+    expect_text("MONITOR for RISC-V - initialized.");
+
+    monitor_go(paging_entries[2]);  // Load page fault.
+    expect_byte(8'h80);
+    expect_word(paging_entries[3]);
+    expect_word(13);
+    expect_word(32'h3000_0000);
+    expect_text("MONITOR for RISC-V - initialized.");
+
+    monitor_go(paging_entries[4]);  // Instruction page fault.
+    expect_byte(8'h80);
+    expect_word(32'h3000_0000);
+    expect_word(12);
+    expect_word(32'h3000_0000);
+    expect_text("MONITOR for RISC-V - initialized.");
+
+    if (illegal_count != 0) $fatal(1, "a page fault must not be reported as an illegal instruction");
+    $display("LAB6 MONITOR VER3 PAGE FAULT PASS");
   endtask
 
   initial begin : timeout
-    if ($test$plusargs("VER2")) #1200ms;  // Include the original 10,000,000-tick timeout.
+    if ($test$plusargs("VER2") || $test$plusargs("PAGING")) #1200ms;
     else #150ms;
     $fatal(1, "SoC timed out at PC %h", dut.cpu_pc);
   end
@@ -211,23 +278,27 @@ module tb_lab6_soc;
 
   initial begin : test_sequence
     int first_term, second_term, next_term;
-    bit ver2;
+    bit ver2, paging;
     string monitor_image;
     if (!$value$plusargs("IMAGES=%s", image_dir)) $fatal(1, "missing IMAGES");
     ver2 = $test$plusargs("VER2");
+    paging = $test$plusargs("PAGING");
 
     #1;
     if ($test$plusargs("SUM")) $readmemh({image_dir, "/sum.mem"}, base_ram.mem);
     else if ($test$plusargs("UART_IRQ")) $readmemh({image_dir, "/uart_irq.mem"}, base_ram.mem);
     else begin
-      monitor_image = ver2 ? "monitor-ver2" : "monitor";
+      monitor_image = paging ? "monitor-ver3" : (ver2 ? "monitor-ver2" : "monitor");
       $readmemh({image_dir, "/", monitor_image, ".mem"}, base_ram.mem);
-      $readmemh({image_dir, "/", monitor_image, "-entries.mem"}, monitor_entries, 0, ver2 ? 6 : 4);
+      $readmemh({image_dir, "/", monitor_image, "-entries.mem"}, monitor_entries, 0,
+                (ver2 || paging) ? 6 : 4);
       $readmemh({image_dir, "/lab1-entries.mem"}, lab1_entries);
-      if (ver2) $readmemh({image_dir, "/ver2_traps-entries.mem"}, trap_entries);
+      if (ver2 || paging) $readmemh({image_dir, "/ver2_traps-entries.mem"}, trap_entries);
+      if (paging) $readmemh({image_dir, "/pagefault-entries.mem"}, paging_entries);
+      if (ver2) $readmemh({image_dir, "/accessfault-entries.mem"}, access_entries);
       // Shorten only the leading LUI of each long benchmark in simulated SRAM.
       // Keep the shipped monitor binary, benchmark bodies and call paths intact.
-      for (int index = 1; index <= 4; index++) begin
+      for (int index = 1; index <= (paging ? 0 : 4); index++) begin
         if ((base_ram.mem[monitor_entries[index][21:2]] & 32'h00000fff) !== 32'h000002b7)
           $fatal(1, "unexpected loop-counter instruction in UTEST %0d", index);
         base_ram.mem[monitor_entries[index][21:2]] = 32'h00300293;  // addi t0, zero, 3
@@ -251,6 +322,13 @@ module tb_lab6_soc;
       $display("LAB6 SOC UART IRQ PASS");
     end else begin
       expect_text("MONITOR for RISC-V - initialized.");
+      if (paging) begin
+        // Lab1 and the benchmarks address physical memory directly, so they
+        // only run under Ver.1/Ver.2. Ver.3 is exercised by the two programs
+        // that are linked at virtual address 0.
+        check_monitor_ver3();
+        $display("LAB6 SOC MONITOR VER3 PAGING PASS");
+      end else begin
       check_monitor_tests();
       monitor_upload("lab1");
 
@@ -290,6 +368,7 @@ module tb_lab6_soc;
         check_monitor_ver2();
         $display("LAB6 SOC MONITOR VER2 PASS");
       end else $display("LAB6 SOC MONITOR PASS");
+      end
     end
     $finish;
   end
